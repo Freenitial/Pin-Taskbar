@@ -1,0 +1,3 @@
+# The scripts are signed : their bytes, line ends included, stay as they are.
+*.ps1 -text
+*.bat -text
