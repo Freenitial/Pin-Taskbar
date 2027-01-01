@@ -1,5 +1,5 @@
 ﻿function Set-TaskbarPin {
-    # Version 1.9.0
+    # Version 1.9
     <#
         .EXAMPLE
         Set-TaskbarPin firefox
@@ -351,13 +351,13 @@ public class TaskbarNotifier {
         $NativeHelperType = 'TaskbarPin' -as [Type]
         if ($NativeHelperType) {
             $HelperVersionField = $NativeHelperType.GetField('HelperVersion')
-            if (-not $HelperVersionField -or $HelperVersionField.GetValue($null) -ne '1.9.0') { throw 'This PowerShell session holds the helper of another Pin-Taskbar version : run the script in a new PowerShell session.' }
+            if (-not $HelperVersionField -or $HelperVersionField.GetValue($null) -ne '1.9') { throw 'This PowerShell session holds the helper of another Pin-Taskbar version : run the script in a new PowerShell session.' }
             return
         }
 Add-Type -TypeDefinition ($TaskbarNotifierSource + @'
 
 public class TaskbarPin : TaskbarNotifier {
-    public const string HelperVersion = "1.9.0";
+    public const string HelperVersion = "1.9";
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr ILCreateFromPathW(string pszPath);
     [DllImport("shell32.dll")] static extern IntPtr ILFindLastID(IntPtr pidl);
     [DllImport("shell32.dll")] static extern IntPtr ILFindChild(IntPtr pidlParent, IntPtr pidlChild);
@@ -3206,8 +3206,8 @@ public class TaskbandPinList {
 # SIG # Begin signature block
 # MIIjQgYJKoZIhvcNAQcCoIIjMzCCIy8CAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBtgeI+sBLfS9em
-# K0EfA/XBGrzKtDO8iPHkubJ+yZSWjqCCDcowggbWMIIEvqADAgECAhBIhx2qURo9
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCCkBnQXDRTinAHZ
+# yYDOCA0lwjbl7DGYVAGuZz0LKmL4/aCCDcowggbWMIIEvqADAgECAhBIhx2qURo9
 # DzW+lpkouSS/MA0GCSqGSIb3DQEBCwUAMHUxCzAJBgNVBAYTAkdSMTcwNQYDVQQK
 # DC5IZWxsZW5pYyBBY2FkZW1pYyBhbmQgUmVzZWFyY2ggSW5zdGl0dXRpb25zIENB
 # MS0wKwYDVQQDDCRIQVJJQ0EgQ29kZSBTaWduaW5nIFJTQSBSb290IENBIDIwMjEw
@@ -3285,25 +3285,25 @@ public class TaskbandPinList {
 # bmljIEFjYWRlbWljIGFuZCBSZXNlYXJjaCBJbnN0aXR1dGlvbnMgQ0ExIDAeBgNV
 # BAMMF0hBUklDQSBDb2RlIFNpZ25pbmcgUlNBAhAcOi6pU1sj12H693FwF6LvMA0G
 # CWCGSAFlAwQCAQUAoIHEMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBWKzRKQIb9
-# 1CsSEhmyk0kXH1jowd2A1bNLIw+FQOy8UDBYBgorBgEEAYI3AgEMMUowSKAYgBYA
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCD7GMJTRNRs
+# laP3T/X5pXxd6DRSITy9Hvac2d2NW8czrzBYBgorBgEEAYI3AgEMMUowSKAYgBYA
 # UABpAG4ALQBUAGEAcwBrAGIAYQByoSyAKmh0dHBzOi8vZ2l0aHViLmNvbS9GcmVl
-# bml0aWFsL1Bpbi1UYXNrYmFyIDANBgkqhkiG9w0BAQEFAASCAgAG6auPzCsfgs5N
-# uS2XsXPMuj1mFX0obaz7iV/00uysauFm5qUzSGsYUgeBYAkoh3RHhTa863AMiqCC
-# QWKbiYCFT+OiqqeDbcRzD+OCsL9XXBzqqCqWblxBZZh2fy/ExPHcNWO22ybr2oH0
-# N51/2JJeVniXi0fmiRx74WtSSnclBi/7wPu6CVzCdUFBynxWfEQndSCC3PJCkRbp
-# jxoarHAxPtpM2HM0F+b7wyf+RbSF4ya2N7FQG2UiEHNDu80QUfko/W+7eTlWcduH
-# 0488X8sA2XasMQY5uU1i1mMVeURwhXdUB90yEnYn4C8SQjuFww5tPmLD375uQ3NP
-# ZYuF6GGBJf0aSldwgm87qqtlJXsrRY+/NRaqLxXVfsIwMXeeVFj/xsCEamsgkIw6
-# LkYpIxlhDSD6sK3sO3tsmLEBzHFwnp3PSaR/CQtd6j2UjnylyAkbT18tiLvMWOGw
-# tiFZg+BRM846KJncR1bKhw0XPA8eGerhOgda7C/CRGdxy3X5HBJHEErKuQq0eHfd
-# 0JvGRGMGnUDI8ab5d/CgA2tDT3ZcNS4/SlKMvDefk5GD4LeTxP7FdRegmNteWrVx
-# 16LlR2IUNTHfFygogsXt4zsXHTmthpLS59i6mMMrNRR21h2Hli4ctk5D///EydA/
-# bthUycw+T1fXuuErWLqIK+u9EDjIsaGCEVwwghFYBgorBgEEAYI3AwMBMYIRSDCC
+# bml0aWFsL1Bpbi1UYXNrYmFyIDANBgkqhkiG9w0BAQEFAASCAgAbgDOBj+aAOuK8
+# pDUoatEmRfcfw4Bk7SumghB9oArwvJmqFkxMgw7jeCU1WkkpHSlTcDiYYkMvrmVy
+# jKiHFZrgq/t0SlBWJeoQWvceuJekKCadTpYE9lhWqSiClzogGAba4gCUR8HfEfot
+# 7p5NQqsA1SDvs/5j/m8yRIMDHUT+x658HpuT68dqxAdsWfSYHkJUDECmsi4h0eiG
+# aeXAEyNvLJFYvyISgq1Y4IquC63SqlHtIc+a2nDoSxEr/CU6MZitV0rgyxoJyAS7
+# n+4YGisSu63a2MIj9FwvVlO2CeEwZNaSvYgp0JOFLu52dhe0zcvGQEOTXcu3pagE
+# irFuW++EBl89+aERkMMsaDdRAPdL13E3/W+ur+9mo2BZ17VFLki6IM9MHEZp/IG8
+# ug4OF65rdToCJnuJW6Y2B7/T6IKLHwP3F0MjXMLTxMlhq3z34OhiI5c9aqOpwa8W
+# xydRFsnGamTTbg5TP50gzvNat5c5lVc4jX7wygvY9ddfrm44YBgSCPG3T1zTulQU
+# bHs/lSCHeVVz9mIVW7IeYhvMyXEctP8WTdB70/lzPWVMLezEx76+tMP+baWcqkKh
+# SeFSFYNaqOlbZJO0Oe/Wh1NhY9L65grgldVG1QSu7qG01/GFX2IosuZR4hpvxr2/
+# UssjkS7DeEhFDx6zXY5M7yeZ2g/LOqGCEVwwghFYBgorBgEEAYI3AwMBMYIRSDCC
 # EUQGCSqGSIb3DQEHAqCCETUwghExAgEDMQ0wCwYJYIZIAWUDBAIBMHEGCyqGSIb3
-# DQEJEAEEoGIEYDBeAgEBBgZngQwBBAIwMTANBglghkgBZQMEAgEFAAQgUaNbG18i
-# 7woHLyKedRjuCwWZ9AdEucvkjFj0eQG0XVkCCGatotUPY2P+GA8yMDI3MDEwMTA3
-# MjAzOVowAwIBAaCCDQUwggYZMIIEAaADAgECAhB/p30yeLzyharm8oZQ7KxyMA0G
+# DQEJEAEEoGIEYDBeAgEBBgZngQwBBAIwMTANBglghkgBZQMEAgEFAAQgRkYOA0Gf
+# VxVXeXTSmOwaPI/j0XLXLZJzJJP7grOjZ6YCCEtZVVGQr8R3GA8yMDI3MDEwMTA3
+# MzQzMFowAwIBAaCCDQUwggYZMIIEAaADAgECAhB/p30yeLzyharm8oZQ7KxyMA0G
 # CSqGSIb3DQEBCwUAMHYxCzAJBgNVBAYTAkdSMTcwNQYDVQQKDC5IZWxsZW5pYyBB
 # Y2FkZW1pYyBhbmQgUmVzZWFyY2ggSW5zdGl0dXRpb25zIENBMS4wLAYDVQQDDCVI
 # QVJJQ0EgVGltZS1zdGFtcGluZyBDZXJ0aWZpY2F0ZXMgUlNBMB4XDTI2MTExMTEx
@@ -3377,20 +3377,20 @@ public class TaskbandPinList {
 # IFJlc2VhcmNoIEluc3RpdHV0aW9ucyBDQTEuMCwGA1UEAwwlSEFSSUNBIFRpbWUt
 # c3RhbXBpbmcgQ2VydGlmaWNhdGVzIFJTQQIQf6d9Mni88oWq5vKGUOyscjALBglg
 # hkgBZQMEAgGgggFnMBoGCSqGSIb3DQEJAzENBgsqhkiG9w0BCRABBDAcBgkqhkiG
-# 9w0BCQUxDxcNMjcwMTAxMDcyMDM5WjArBgkqhkiG9w0BCTQxHjAcMAsGCWCGSAFl
-# AwQCAaENBgkqhkiG9w0BAQsFADAvBgkqhkiG9w0BCQQxIgQguD5o+lDdKGEAjlOu
-# akwqwdhX2ce/Bq96OMJA3qadWUAwgcwGCyqGSIb3DQEJEAIvMYG8MIG5MIG2MIGz
+# 9w0BCQUxDxcNMjcwMTAxMDczNDMwWjArBgkqhkiG9w0BCTQxHjAcMAsGCWCGSAFl
+# AwQCAaENBgkqhkiG9w0BAQsFADAvBgkqhkiG9w0BCQQxIgQgqxCF35ar0+LrjqCB
+# s2U9tW9yuikbOaxnO4qXSNoZSQcwgcwGCyqGSIb3DQEJEAIvMYG8MIG5MIG2MIGz
 # BCCRmlKc9k4eJeuLQObi9rTLstTIols/UiMtFpJoZ4nhkzCBjjB6pHgwdjELMAkG
 # A1UEBhMCR1IxNzA1BgNVBAoMLkhlbGxlbmljIEFjYWRlbWljIGFuZCBSZXNlYXJj
 # aCBJbnN0aXR1dGlvbnMgQ0ExLjAsBgNVBAMMJUhBUklDQSBUaW1lLXN0YW1waW5n
 # IENlcnRpZmljYXRlcyBSU0ECEH+nfTJ4vPKFqubyhlDsrHIwDQYJKoZIhvcNAQEL
-# BQAEggGAq+O5xk0XSP2BH5xFmoNN7qYmEXSBE7cgoVcL1cUSIn6h6IttMF7lZgJ7
-# KeqHklAsMX+fECz9QMUSNr97HYMu9rXWmDcOGtv+JdYTouGiY2HP2er1r+CZ21y4
-# 4/0OTs/ncSVa4chvmdKOr+uvQEgG84Nqd7iysSl+CxeQVLy3Gfj3rGADU0RY3rmC
-# c86Rt9VqoedSmrKdQHCYyU3L5bdCFKVQr4FcHV8QZ/G8uAPwJVmssGTDfyTsdy28
-# xe9heG4B5GTAQBWYEOayNpcr9dDowtNln43y8QmNBo6d0eyEZuR/CEqFxwNZnYd0
-# xw+EW4/YY1kW08j/asdcdrJ5tlSrTAOmTIHUNvnvR6yVU9PyCgWcspjUl46SpO6j
-# CFIL5iT/Wq8MJyrAIV3c+7xkt/s0PGo3j380KMWu/5wXJUYQAiu77pLZRSRoV9ub
-# tDv4l+Vvus/04iGYtz4cTAQB7EPIbDVRVIBRxqx6IYeQ+8S2wwLicpffeYbNtVez
-# vOMK8gg6
+# BQAEggGAUIhJQQstvcXTq0wWK1aunsSironwL/oHyhwsagkZjnlYbxjJwXnbdmbX
+# 3ZDIdgLXIZK/UOB7z4ThMGhbXwfpIbuP+xIAMAYsaXX4VdBgXbwHOUsm1pNYTOb7
+# OM7cjqkTHUhnC+quHAHLHRvBySlZUgtYaVrZJClslULvtppWXRcBdhK73ubEH6LF
+# HN6ilKjbwfT5m9ww62sMUIZGV4U3+PCFWpHz0R4cqLgwse7VDCbEeso+maHyfHnZ
+# RHp8lAMeTdoXM82wdllbKMdkdm0ok1ACDD152umBiZ1+Cf685N+Dxy081/erR61u
+# Uur2cMuYc8DdZ89ZVS7VIqfBBNNMdFdKovMRodEIZOC29PfMrSeSX8hMAS29ip6K
+# 30C83BDoB2vESHHeJQVwGdEzgRaeBEfcWYD1CmQlz1fHUtxCww/KU+nLJ23YHNUf
+# 8oKiksQioyBLUuXnrP0uZCzbBM9N8TdlhyEI4vkhVPP61o/KtEKxDsEr849fADtu
+# cbUkNClj
 # SIG # End signature block

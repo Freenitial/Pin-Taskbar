@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Pin or unpin shortcuts from the Windows taskbar programmatically.
-    Version 1.9.0
+    Version 1.9
 .DESCRIPTION
     Pins or unpins items to/from the Windows taskbar across all Windows versions.
 
@@ -637,7 +637,7 @@ function Initialize-NativeHelper {
     $NativeHelperType = 'TaskbarPin' -as [Type]
     if ($NativeHelperType) {
         $HelperVersionField = $NativeHelperType.GetField('HelperVersion')
-        if (-not $HelperVersionField -or $HelperVersionField.GetValue($null) -ne '1.9.0') { throw 'This PowerShell session holds the helper of another Pin-Taskbar version : run the script in a new PowerShell session.' }
+        if (-not $HelperVersionField -or $HelperVersionField.GetValue($null) -ne '1.9') { throw 'This PowerShell session holds the helper of another Pin-Taskbar version : run the script in a new PowerShell session.' }
         return
     }
     Write-Log "[init] Compiling C# native helper..."
@@ -645,7 +645,7 @@ Add-Type -TypeDefinition ($TaskbarNotifierSource + @'
 
 
 public class TaskbarPin : TaskbarNotifier {
-    public const string HelperVersion = "1.9.0";
+    public const string HelperVersion = "1.9";
 
     // Win32 imports : PIDLs, shell parsing, taskbar window lookup, COM, mutex, files, sessions.
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr ILCreateFromPathW(string pszPath);
@@ -4376,8 +4376,8 @@ Complete-Run 3; exit 3
 # SIG # Begin signature block
 # MIIjQgYJKoZIhvcNAQcCoIIjMzCCIy8CAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDa0GUamFzh2YBj
-# CqlLTK2fbrzyUOUkJP4OmquvEcR+VqCCDcowggbWMIIEvqADAgECAhBIhx2qURo9
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDlkgYRTn1t+0FJ
+# mRHZuxepQbrOetD4eGTC3b0XV9ElSKCCDcowggbWMIIEvqADAgECAhBIhx2qURo9
 # DzW+lpkouSS/MA0GCSqGSIb3DQEBCwUAMHUxCzAJBgNVBAYTAkdSMTcwNQYDVQQK
 # DC5IZWxsZW5pYyBBY2FkZW1pYyBhbmQgUmVzZWFyY2ggSW5zdGl0dXRpb25zIENB
 # MS0wKwYDVQQDDCRIQVJJQ0EgQ29kZSBTaWduaW5nIFJTQSBSb290IENBIDIwMjEw
@@ -4455,25 +4455,25 @@ Complete-Run 3; exit 3
 # bmljIEFjYWRlbWljIGFuZCBSZXNlYXJjaCBJbnN0aXR1dGlvbnMgQ0ExIDAeBgNV
 # BAMMF0hBUklDQSBDb2RlIFNpZ25pbmcgUlNBAhAcOi6pU1sj12H693FwF6LvMA0G
 # CWCGSAFlAwQCAQUAoIHEMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCD8dIii2SPn
-# auPru9Lg1b+NH9zfoT2gB13BEqFThWCQOzBYBgorBgEEAYI3AgEMMUowSKAYgBYA
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCDJ+Z0mmv/h
+# Qkh5yTg0fKChJBn7Znq3PubqoHjRM3+AzTBYBgorBgEEAYI3AgEMMUowSKAYgBYA
 # UABpAG4ALQBUAGEAcwBrAGIAYQByoSyAKmh0dHBzOi8vZ2l0aHViLmNvbS9GcmVl
-# bml0aWFsL1Bpbi1UYXNrYmFyIDANBgkqhkiG9w0BAQEFAASCAgB37Tuz4bG1NPJp
-# tS7yOkqSbaARrnTAsuORMImLyHtd+5z/EqOKhs5RofIqcidAfuEsQZ0F/WQAw9l9
-# XUvv91GLcpsXjaLij3udUsECCaSpt+WKgDtOoutQImsFz417hM/WV/Ou+iGTJbNU
-# EBMPFRvn6kOuSYBo+yi/LscDSg4frVw+KbuJYvNzJ7MoXG8IV/ZtSaTuCzOpr7ja
-# 35m/9hFzcR9CI8zFFop0MyCcMznkGZPlutZ+Zeowfj1jOks9Bhd27yXwHoSdkMHG
-# rT4xfk4WSw7zhBKhIDO9yZldrmlSmJSyH10pgpflA2kDMj8UwORZtaX9LU1jpZkT
-# /Z54ZPXPe0jNzRdvs8zvU1YDSqVm3Sir95q4to7Gkh8hhfbCHDLtu2rBaqjhL6XV
-# KlihSZPKbvfQUOefLVDsdfygZLfg3/mmPR2kHp3uPDWDaBCVhyA1kVC3KPig8kaG
-# krA/Q4vZHK+xz759veY3BJlZTnDxaBCiuXDKFehOnSyh37P2i8o2GtBAwNqniOxp
-# bODSMT/g6c7Svgp6sN4QVjjXUD07ADs3quarpNYOIUaPOdHmvHtN1nTsUksV0Kyf
-# SiQBjwEfqWX7r5mWyA6C0kFs2HEAcwflB+Xf0ALJZvvuHfxIEC+mUi44kunbxa/K
-# RXz4NW+vfoQdmH+uMbD6O+j3XwyVfaGCEVwwghFYBgorBgEEAYI3AwMBMYIRSDCC
+# bml0aWFsL1Bpbi1UYXNrYmFyIDANBgkqhkiG9w0BAQEFAASCAgCWRYbLx35ol9jg
+# i0ZKq6/BjvvAG+EgOPciM2i+GlX1geBU+UeURFX2u03csGp2l99dRDz1+MlUYB0r
+# gXmZLTXugWAB+FtCTes9O16iKId7hgrSf+HhLfvaTHn8HdWv1yewZfdlzFM12UqS
+# L9uoTXTCMStOpU9iD6peGW/2o6e8R6UNrCLoEiCEF3dQqSaurlmFCz+GmYJGMaHw
+# Yn01pWTMMspaH8m0dTC5QSQWYO0SfC9Hjks0UQraUl98oJSJMhDU/W4kWnDbQYdj
+# 3vpYIVUWO0Rhy0+ZY4Ucp5yZEvoQA5H2xJBM7tjqj7yiAY5YD8itzHr9NSFcbfSV
+# T/F2U2ydUV/7stisPqzWlHFP0j1JZXrjdWXzaRvaMlyh9JzQE/icgTNorJUMoikS
+# c3VWUeBecJtFfDmTeNdBlokIQyHdTvAgSCMpXO5ChAbvohkpJLlBQIZWl69gXcol
+# BL34V5kvDpjifidwAguPuo4/UpbxH9/eeR7b/9q6zPWC4/Qw6i6bvFzI9oheZ+/l
+# mrTtwFPRxkLppy/l0EZ9VIzR6ZR8VW3RsyGV5Ox39q+Ike6diVV6zqNoe+l7w4+3
+# T79I3GpvaVKi1a7O1MZPV3tLxIc9M5y4/Q9UtclqRH3bYa8bfDNe+300d55njn9y
+# 11IaLAhNkXE7AGaXP4VJz+ayDTbVS6GCEVwwghFYBgorBgEEAYI3AwMBMYIRSDCC
 # EUQGCSqGSIb3DQEHAqCCETUwghExAgEDMQ0wCwYJYIZIAWUDBAIBMHEGCyqGSIb3
-# DQEJEAEEoGIEYDBeAgEBBgZngQwBBAIwMTANBglghkgBZQMEAgEFAAQg7KazmevG
-# Re9sTnry4uEw8N8EmjoolfnunR9lvyBb0SkCCFFkBagVxHnVGA8yMDI3MDEwMTA3
-# MjAzN1owAwIBAaCCDQUwggYZMIIEAaADAgECAhB/p30yeLzyharm8oZQ7KxyMA0G
+# DQEJEAEEoGIEYDBeAgEBBgZngQwBBAIwMTANBglghkgBZQMEAgEFAAQgETc2ELnP
+# 8NVD09BFkLTDLcu8DkBorqjUgTXVT4KrR3sCCFsF0h7e4JNvGA8yMDI3MDEwMTA3
+# MzQyOFowAwIBAaCCDQUwggYZMIIEAaADAgECAhB/p30yeLzyharm8oZQ7KxyMA0G
 # CSqGSIb3DQEBCwUAMHYxCzAJBgNVBAYTAkdSMTcwNQYDVQQKDC5IZWxsZW5pYyBB
 # Y2FkZW1pYyBhbmQgUmVzZWFyY2ggSW5zdGl0dXRpb25zIENBMS4wLAYDVQQDDCVI
 # QVJJQ0EgVGltZS1zdGFtcGluZyBDZXJ0aWZpY2F0ZXMgUlNBMB4XDTI2MTExMTEx
@@ -4547,20 +4547,20 @@ Complete-Run 3; exit 3
 # IFJlc2VhcmNoIEluc3RpdHV0aW9ucyBDQTEuMCwGA1UEAwwlSEFSSUNBIFRpbWUt
 # c3RhbXBpbmcgQ2VydGlmaWNhdGVzIFJTQQIQf6d9Mni88oWq5vKGUOyscjALBglg
 # hkgBZQMEAgGgggFnMBoGCSqGSIb3DQEJAzENBgsqhkiG9w0BCRABBDAcBgkqhkiG
-# 9w0BCQUxDxcNMjcwMTAxMDcyMDM3WjArBgkqhkiG9w0BCTQxHjAcMAsGCWCGSAFl
-# AwQCAaENBgkqhkiG9w0BAQsFADAvBgkqhkiG9w0BCQQxIgQgTPc9hVq4tbb8Spnj
-# m6o0CWSM+cRzSSv9PyCgtd6LMA8wgcwGCyqGSIb3DQEJEAIvMYG8MIG5MIG2MIGz
+# 9w0BCQUxDxcNMjcwMTAxMDczNDI4WjArBgkqhkiG9w0BCTQxHjAcMAsGCWCGSAFl
+# AwQCAaENBgkqhkiG9w0BAQsFADAvBgkqhkiG9w0BCQQxIgQgoTDRTqSbZ4AITmJv
+# eiSfrzu1ShfQi7OXHmYzKUUaA+4wgcwGCyqGSIb3DQEJEAIvMYG8MIG5MIG2MIGz
 # BCCRmlKc9k4eJeuLQObi9rTLstTIols/UiMtFpJoZ4nhkzCBjjB6pHgwdjELMAkG
 # A1UEBhMCR1IxNzA1BgNVBAoMLkhlbGxlbmljIEFjYWRlbWljIGFuZCBSZXNlYXJj
 # aCBJbnN0aXR1dGlvbnMgQ0ExLjAsBgNVBAMMJUhBUklDQSBUaW1lLXN0YW1waW5n
 # IENlcnRpZmljYXRlcyBSU0ECEH+nfTJ4vPKFqubyhlDsrHIwDQYJKoZIhvcNAQEL
-# BQAEggGACE2h6biLQ8TQvXN4AMt/+RBUkZ5j5O68DTSt6DZQqySalU5IzQuVDYdh
-# pFWq25GeUwBJpYLCX6CDhW9upO9S8Go3gdG4BSGtn1v3+KQ47IXEnJWyIFcbzmy2
-# YAAIJpgHzdUF/nuz1qLUwZ/CBRz1qADqARQvTcDs6AxZQVn4YMnPzObJtIjxDWCH
-# ZgWAHlWi2mM1AgQFCtE6RiXyhw+RoApV5L3q6lkjALmrmTksWsCvStbKLX3g8Mu4
-# EDoeWn0aI03ly7XSxoBv8E8dqKMW0hXTk+tw/ZxYT4sZctSN3Ji2Lezov0DARK8v
-# T2uw9R4xzeXLg7QMa/IbY36sU30veWAcg7zgrKwbEDcGgZqexfrWnTVjfKu7yxIi
-# mr1U8EYUvy8ZNlyZLRvUUXGQbbLRFPrzE1OWb1xdN43Uvg89gqpQgas/T9hj9vA5
-# jAWAWqIOTJMdyiyiVCIUd/jW6YfTY4z6Uq1bLPvuXzwwNilz0IuwdnTBkhbtBiB3
-# D8EbRKot
+# BQAEggGArANnt4Or4yVRwHhoBq5Zb92EDead342okmC5Y0XxKFABOU19CKK72zwR
+# N1lmiVIt7mtVBrDEqpKJQkgxED1UqSerMeK5cWLOjnt/+eJqWyv582zjCJPfrKVn
+# 0itgUV71SMH4izZrlFI/wU/6Wg03JUmr2L1ZKRiuiQgAKnGs51TVOSUnPfERukp0
+# /JdHO3CXHSMeHeUQ0VKjIzvqH8qQivPNWSlr0R01E4IFBZMFLcNZCljQ5Xvlha0n
+# 5Es+p/MyO3r91bCnvhqyhalK+Lkeq/0BFOKC4ZLz3pkmatX+q4OlvuP/QX2eCd3+
+# otg9iUsw9EvDda0+2sraIOqTWUAjpHy2eeg9/S9quvcOeRoVZYuJ21oN3LHTGKZh
+# iTKILEy54v2IxHW6K1ojFJXsMrTsaZd5v55BgXfv7CvHb7gPM5GWWqCILNYkzA+Z
+# ZkafrWlfdWOXKiBcRPVSpwwEVEHWqMFbdMA1Uxjvdl0jMcqhKQyOgdnt20bs8T3Y
+# XYVq0bcf
 # SIG # End signature block
