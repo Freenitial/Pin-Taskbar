@@ -1,5 +1,5 @@
 ﻿function Set-TaskbarPin {
-    # Version 1.8
+    # Version 1.9.0
     <#
         .EXAMPLE
         Set-TaskbarPin firefox
@@ -146,45 +146,237 @@
     }
     if ($AllUsers -and -not (Test-IsAdmin)) { Write-Console 'ERROR : -AllUsers requires elevation' -Color Red; return }
     #region NATIVE HELPER
-    function Initialize-NativeHelper {
-        $NativeHelperType = 'TaskbarPin' -as [Type]
-        if ($NativeHelperType) {
-            $HelperVersionField = $NativeHelperType.GetField('HelperVersion')
-            if (-not $HelperVersionField -or $HelperVersionField.GetValue($null) -ne '1.8') { throw 'This PowerShell session holds the helper of another Pin-Taskbar version : run the script in a new PowerShell session.' }
-            return
-        }
-Add-Type -TypeDefinition @'
+    $TaskbarNotifierSource = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
-public class TaskbarPin {
-    public const string HelperVersion = "1.8";
+public class TaskbarNotifier {
+    [DllImport("shell32.dll")] protected static extern void ILFree(IntPtr pidl);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHParseDisplayName(string pszName, IntPtr pbc, out IntPtr ppidl, uint sfgaoIn, out uint psfgaoOut);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHSimpleIDListFromPath(string pszPath);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, out IntPtr ppv);
+    [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+    [DllImport("shell32.dll")] static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] protected static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("ole32.dll")] protected static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnk, uint ctx, ref Guid riid, out IntPtr ppv);
+    [DllImport("ntdll.dll")] static extern int NtQueryWnfStateData(ref ulong StateName, IntPtr TypeId, IntPtr ExplicitScope, out uint ChangeStamp, IntPtr Buffer, ref uint BufferSize);
+    [DllImport("ntdll.dll")] static extern int RtlSubscribeWnfStateChangeNotification(out IntPtr Subscription, ulong StateName, uint ChangeStamp, WnfCallback Callback, IntPtr CallbackContext, IntPtr TypeId, uint SerializationGroup, uint Flags);
+    [DllImport("ntdll.dll")] static extern int RtlUnsubscribeWnfNotificationWaitForCompletion(IntPtr Subscription);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int WnfCallback(ulong StateName, uint ChangeStamp, IntPtr TypeId, IntPtr CallbackContext, IntPtr Buffer, uint BufferSize);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint FnRelease(IntPtr p);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetAppIDForShortcut(IntPtr p, IntPtr psi, out IntPtr appId);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetAppIDForWindow(IntPtr p, IntPtr window, out IntPtr appId, IntPtr pinningPrevented, out int isExplicit, IntPtr shortcutIsValid);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetShortcutForPath(IntPtr p, [MarshalAs(UnmanagedType.LPWStr)] string path, out IntPtr psi, out IntPtr appId);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetShortcutForAppId(IntPtr p, [MarshalAs(UnmanagedType.LPWStr)] string appId, out IntPtr psi);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetDisplayName(IntPtr p, uint form, out IntPtr name);
+    static readonly Guid CLSID_AppResolver = new Guid("660B90C8-73A9-4B58-8CAE-355B7F55341B");
+    static readonly Guid[] IID_AppResolvers = { new Guid("DE25675A-72DE-44B4-9373-05170450C140"), new Guid("46A6EEFF-908E-4DC6-92A6-64BE9177B41C") };
+    protected static readonly Guid IID_IShellItem = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+    protected delegate T StaFunc<T>();
+    protected static T RunOnSTA<T>(StaFunc<T> fn) {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) return fn();
+        T result = default(T);
+        Exception error = null;
+        Thread staThread = new Thread(delegate() {
+            try { result = fn(); }
+            catch (Exception ex) { error = ex; }
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        if (error != null) throw new InvalidOperationException(error.Message, error);
+        return result;
+    }
+    protected static T Vtbl<T>(IntPtr vtbl, int slot) where T : class {
+        return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtbl, slot * IntPtr.Size), typeof(T));
+    }
+    protected static T Slot<T>(IntPtr comObject, int slot) where T : class { return Vtbl<T>(Marshal.ReadIntPtr(comObject), slot); }
+    protected static void Release(IntPtr ppv) { Vtbl<FnRelease>(Marshal.ReadIntPtr(ppv), 2)(ppv); }
+    protected static void Release(IntPtr ppv, IntPtr vtbl) { Vtbl<FnRelease>(vtbl, 2)(ppv); }
+    protected static string TakeString(IntPtr text) {
+        try { return Marshal.PtrToStringUni(text) ?? ""; } finally { Marshal.FreeCoTaskMem(text); }
+    }
+    protected static IntPtr CreateItem(string parsingName) {
+        Guid iid = IID_IShellItem; IntPtr item;
+        return SHCreateItemFromParsingName(parsingName, IntPtr.Zero, ref iid, out item) == 0 ? item : IntPtr.Zero;
+    }
+    protected static string ItemDisplayName(IntPtr item, uint form) {
+        IntPtr name;
+        return Slot<FnGetDisplayName>(item, 5)(item, form, out name) != 0 || name == IntPtr.Zero ? "" : TakeString(name);
+    }
+    protected static IntPtr ParseDisplayName(string name) {
+        IntPtr pidl; uint sfgao;
+        if (SHParseDisplayName(name, IntPtr.Zero, out pidl, 0, out sfgao) == 0) return pidl;
+        return IntPtr.Zero;
+    }
+    static IntPtr CreateResolver(bool currentOnly) {
+        foreach (Guid candidate in IID_AppResolvers) {
+            Guid cls = CLSID_AppResolver, iid = candidate; IntPtr resolver;
+            if (CoCreateInstance(ref cls, IntPtr.Zero, 0x17, ref iid, out resolver) == 0) return resolver;
+            if (currentOnly) break;
+        }
+        return IntPtr.Zero;
+    }
+    public static string GetShortcutAppId(string lnkPath) {
+        return RunOnSTA<string>(delegate() {
+            IntPtr item = CreateItem(lnkPath), resolver = IntPtr.Zero, appId;
+            if (item == IntPtr.Zero) return "";
+            try {
+                resolver = CreateResolver(false);
+                if (resolver == IntPtr.Zero || Slot<FnGetAppIDForShortcut>(resolver, 3)(resolver, item, out appId) != 0 || appId == IntPtr.Zero) return "";
+                return TakeString(appId);
+            } finally {
+                if (resolver != IntPtr.Zero) Release(resolver);
+                Release(item);
+            }
+        });
+    }
+    public static string GetProgramShortcut(string programPath) { return FindKnownShortcut(programPath, true); }
+    public static string GetApplicationShortcut(string appId) { return FindKnownShortcut(appId, false); }
+    static string FindKnownShortcut(string name, bool isProgramPath) {
+        return RunOnSTA<string>(delegate() {
+            IntPtr resolver = CreateResolver(true), item = IntPtr.Zero, appId = IntPtr.Zero;
+            if (resolver == IntPtr.Zero) return "";
+            try {
+                int hr = isProgramPath ? Slot<FnGetShortcutForPath>(resolver, 9)(resolver, name, out item, out appId) : Slot<FnGetShortcutForAppId>(resolver, 8)(resolver, name, out item);
+                return hr == 0 && item != IntPtr.Zero ? ItemDisplayName(item, 0x80058000) : "";
+            } finally {
+                if (appId != IntPtr.Zero) Marshal.FreeCoTaskMem(appId);
+                if (item != IntPtr.Zero) Release(item);
+                Release(resolver);
+            }
+        });
+    }
+    public static string GetAppIdFile(string appId) {
+        if (appId.Length > 3 && appId[1] == ':' && appId[2] == '\\') return appId;
+        if (appId.Length < 40 || appId[0] != '{' || appId[37] != '}' || appId[38] != '\\') return "";
+        Guid folder; IntPtr folderPath;
+        try { folder = new Guid(appId.Substring(0, 38)); } catch (FormatException) { return ""; }
+        if (SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out folderPath) != 0) return "";
+        return System.IO.Path.Combine(TakeString(folderPath), appId.Substring(39));
+    }
+    public static void NotifyShortcutChanged(string lnkPath) {
+        IntPtr pathPtr = Marshal.StringToHGlobalUni(lnkPath);
+        try {
+            SHChangeNotify(0x00000001, 0x1005, pathPtr, pathPtr);
+            SHChangeNotify(0x00002000, 0x1005, pathPtr, IntPtr.Zero);
+        } finally { Marshal.FreeHGlobal(pathPtr); }
+    }
+    public static List<string> GetWindowAppIds() {
+        IntPtr resolver = CreateResolver(true), window = IntPtr.Zero, appId; int isExplicit;
+        if (resolver == IntPtr.Zero) return null;
+        List<string> appIds = new List<string>();
+        try {
+            FnGetAppIDForWindow getAppId = Slot<FnGetAppIDForWindow>(resolver, 5);
+            while ((window = FindWindowEx(IntPtr.Zero, window, null, null)) != IntPtr.Zero) {
+                if (IsWindowVisible(window) && getAppId(resolver, window, out appId, IntPtr.Zero, out isExplicit, IntPtr.Zero) == 0 && appId != IntPtr.Zero) appIds.Add(TakeString(appId).ToUpperInvariant());
+            }
+        } finally { Release(resolver); }
+        return appIds;
+    }
+    protected static readonly Dictionary<string, byte[]> ApplicationItems = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+    public static void NotifyShortcutsRemoved(string[] lnkPaths, string[] appIds, string[] otherShortcuts) {
+        RunOnSTA<bool>(delegate() {
+            List<string> openAppIds = GetWindowAppIds(); bool isOneOpen = false; byte[] applicationItem;
+            for (int i = 0; i < lnkPaths.Length; i++) {
+                IntPtr shortcut = SHSimpleIDListFromPath(lnkPaths[i]), item = IntPtr.Zero;
+                if (openAppIds == null || openAppIds.Contains(appIds[i].ToUpperInvariant())) {
+                    isOneOpen = true;
+                    bool isPackaged = appIds[i].IndexOf('!') > 0;
+                    string itemName = isPackaged ? "shell:AppsFolder\\" + appIds[i] : otherShortcuts != null ? otherShortcuts[i] : GetApplicationShortcut(appIds[i]);
+                    if (!isPackaged && !string.Equals(GetShortcutAppId(itemName), appIds[i], StringComparison.OrdinalIgnoreCase)) itemName = GetAppIdFile(appIds[i]);
+                    if (itemName.Length > 0) item = ParseDisplayName(itemName);
+                    if (item == IntPtr.Zero && ApplicationItems.TryGetValue(appIds[i], out applicationItem)) { item = Marshal.AllocCoTaskMem(applicationItem.Length); Marshal.Copy(applicationItem, 0, item, applicationItem.Length); }
+                    if (item == IntPtr.Zero) SHChangeNotify(0x00002000, 0x1000, shortcut, IntPtr.Zero);
+                    else {
+                        SHChangeNotify(0x00000001, 0x1000, shortcut, item);
+                        SHChangeNotify(0x00002000, 0x1000, item, shortcut);
+                        ILFree(item);
+                    }
+                }
+                if (shortcut != IntPtr.Zero) ILFree(shortcut);
+            }
+            IntPtr folder = SHSimpleIDListFromPath(System.IO.Path.GetDirectoryName(lnkPaths[0]));
+            SHChangeNotify(0x00001000, 0x1000, folder, IntPtr.Zero);
+            if (folder != IntPtr.Zero) ILFree(folder);
+            RefreshShortcutList(lnkPaths, appIds, otherShortcuts != null, isOneOpen && openAppIds != null);
+            return true;
+        });
+    }
+    const ulong WNF_SHEL_APPRESOLVER_SCAN = 0x0D83063EA3BC5075;
+    static void RefreshShortcutList(string[] lnkPaths, string[] appIds, bool isOtherAccount, bool isOneOpen) {
+        ulong state = WNF_SHEL_APPRESOLVER_SCAN; uint lastList = 0, size = 0; bool isNextInUse = !isOneOpen;
+        int session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+        IntPtr window = IntPtr.Zero, subscription = IntPtr.Zero;
+        using (AutoResetEvent isPublished = new AutoResetEvent(false)) {
+            WnfCallback onPublished = delegate(ulong name, uint list, IntPtr type, IntPtr context, IntPtr data, uint length) {
+                if (list != lastList && (length < 4 || Marshal.ReadInt32(data) == session)) isPublished.Set();
+                return 0;
+            };
+            try {
+                if (isOtherAccount && isOneOpen) NtQueryWnfStateData(ref state, IntPtr.Zero, IntPtr.Zero, out lastList, IntPtr.Zero, ref size);
+                while ((window = FindWindowEx(new IntPtr(-3), window, null, "AppResolver_NotifyWnd")) != IntPtr.Zero) PostMessage(window, 0x113, new IntPtr(2), IntPtr.Zero);
+                System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < lnkPaths.Length; i++) {
+                    while (isOtherAccount ? !isNextInUse : string.Equals(GetApplicationShortcut(appIds[i]), lnkPaths[i], StringComparison.OrdinalIgnoreCase)) {
+                        if (subscription == IntPtr.Zero && RtlSubscribeWnfStateChangeNotification(out subscription, state, lastList, onPublished, IntPtr.Zero, IntPtr.Zero, 0, 0) != 0) return;
+                        isNextInUse = isPublished.WaitOne((int)Math.Max(0, 3000 - elapsed.ElapsedMilliseconds), false);
+                        if (!isNextInUse) return;
+                    }
+                }
+            } finally {
+                if (subscription != IntPtr.Zero) RtlUnsubscribeWnfNotificationWaitForCompletion(subscription);
+                GC.KeepAlive(onPublished);
+            }
+        }
+    }
+    protected static IntPtr FindPinnedItemsBand() {
+        IntPtr taskbar = IntPtr.Zero, pinnedItemsBand = IntPtr.Zero;
+        while (pinnedItemsBand == IntPtr.Zero && (taskbar = FindWindowEx(IntPtr.Zero, taskbar, "Shell_TrayWnd", null)) != IntPtr.Zero) {
+            IntPtr reBarWindow = FindWindowEx(taskbar, IntPtr.Zero, "ReBarWindow32", null);
+            if (reBarWindow != IntPtr.Zero) pinnedItemsBand = FindWindowEx(reBarWindow, IntPtr.Zero, "MSTaskSwWClass", null);
+        }
+        return pinnedItemsBand;
+    }
+    public static void SendPinNotify() {
+        IntPtr pinnedItemsBand = FindPinnedItemsBand();
+        if (pinnedItemsBand != IntPtr.Zero) PostMessage(pinnedItemsBand, 0x446, IntPtr.Zero, IntPtr.Zero);
+    }
+}
+'@
+    function Initialize-NativeHelper {
+        $NativeHelperType = 'TaskbarPin' -as [Type]
+        if ($NativeHelperType) {
+            $HelperVersionField = $NativeHelperType.GetField('HelperVersion')
+            if (-not $HelperVersionField -or $HelperVersionField.GetValue($null) -ne '1.9.0') { throw 'This PowerShell session holds the helper of another Pin-Taskbar version : run the script in a new PowerShell session.' }
+            return
+        }
+Add-Type -TypeDefinition ($TaskbarNotifierSource + @'
+
+public class TaskbarPin : TaskbarNotifier {
+    public const string HelperVersion = "1.9.0";
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr ILCreateFromPathW(string pszPath);
-    [DllImport("shell32.dll")] static extern void ILFree(IntPtr pidl);
     [DllImport("shell32.dll")] static extern IntPtr ILFindLastID(IntPtr pidl);
     [DllImport("shell32.dll")] static extern IntPtr ILFindChild(IntPtr pidlParent, IntPtr pidlChild);
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHParseDisplayName(string pszName, IntPtr pbc, out IntPtr ppidl, uint sfgaoIn, out uint psfgaoOut);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint ExtractIconExW(string lpszFile, int nIconIndex, IntPtr phiconLarge, IntPtr phiconSmall, uint nIcons);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
-    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("ole32.dll")] static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnk, uint ctx, ref Guid riid, out IntPtr ppv);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwId, ref Guid riid, out IntPtr ppvObject);
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
     [DllImport("ole32.dll")] static extern int PropVariantClear(IntPtr pvar);
     [DllImport("ole32.dll")] static extern int CreateStreamOnHGlobal(IntPtr hGlobal, bool fDeleteOnRelease, out IntPtr ppstm);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateMutexExW(IntPtr lpMutexAttributes, string lpName, uint dwFlags, uint dwDesiredAccess);
     [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReleaseMutex(IntPtr hMutex);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr hObject);
-    [DllImport("shell32.dll")] static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, out IntPtr ppv);
     [DllImport("shell32.dll")] static extern int SHCreateItemFromIDList(IntPtr pidl, ref Guid riid, out IntPtr ppv);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool SHGetPathFromIDListW(IntPtr pidl, System.Text.StringBuilder pszPath);
     [DllImport("shell32.dll")] static extern int SHGetSpecialFolderLocation(IntPtr hwnd, int csidl, out IntPtr ppidl);
     [DllImport("shell32.dll")] static extern IntPtr ILCombine(IntPtr pidl1, IntPtr pidl2);
     [DllImport("shell32.dll")] static extern int SHBindToObject(IntPtr psf, IntPtr pidl, IntPtr pbc, ref Guid riid, out IntPtr ppv);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfoW(string pszPath, uint dwFileAttributes, ref ShellFileInfo psfi, uint cbFileInfo, uint uFlags);
-    [DllImport("shell32.dll")] static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int SHLoadIndirectString(string pszSource, System.Text.StringBuilder pszOutBuf, uint cchOutBuf, IntPtr ppvReserved);
     [DllImport("shlwapi.dll")] static extern int StrRetToStrW(IntPtr pstr, IntPtr pidl, out IntPtr ppsz);
     [DllImport("oleaut32.dll")] static extern int VariantClear(IntPtr pvarg);
@@ -195,14 +387,15 @@ public class TaskbarPin {
     [DllImport("userenv.dll", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
     [DllImport("userenv.dll")] static extern bool DestroyEnvironmentBlock(IntPtr lpEnvironment);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcessAsUserW(IntPtr hToken, string lpApplicationName, System.Text.StringBuilder lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref StartupInfo lpStartupInfo, out ProcessInformation lpProcessInformation);
+    [DllImport("advapi32.dll")] static extern int RegNotifyChangeKeyValue(IntPtr hKey, bool bWatchSubtree, uint dwNotifyFilter, Microsoft.Win32.SafeHandles.SafeWaitHandle hEvent, bool fAsynchronous);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegLoadKeyW(IntPtr hKey, string lpSubKey, string lpFile);
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegUnLoadKeyW(IntPtr hKey, string lpSubKey);
+    [DllImport("ntdll.dll")] static extern int NtUnloadKeyEx(ref ObjectAttributes TargetKey, Microsoft.Win32.SafeHandles.SafeWaitHandle Event);
+    [DllImport("ntdll.dll")] static extern int RtlNtStatusToDosError(int Status);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool LookupPrivilegeValueW(string lpSystemName, string lpName, out long lpLuid);
     [DllImport("advapi32.dll", EntryPoint = "AdjustTokenPrivileges", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr tokenHandle, bool disableAll, ref TokenPrivilegePair newState, int bufferLength, ref TokenPrivilegePair previousState, out int returnLength);
     [DllImport("advapi32.dll", EntryPoint = "AdjustTokenPrivileges", SetLastError = true)] static extern bool RestoreTokenPrivileges(IntPtr tokenHandle, bool disableAll, ref TokenPrivilegePair newState, int bufferLength, IntPtr previousState, IntPtr returnLength);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint FnRelease(IntPtr p);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnQueryInterface(IntPtr p, ref Guid riid, out IntPtr ppv);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnSetIDList(IntPtr p, IntPtr pidl);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnSetValue(IntPtr p, IntPtr key, IntPtr propvar);
@@ -210,7 +403,6 @@ public class TaskbarPin {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnSaveFile(IntPtr p, IntPtr pszFileName, int fRemember);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnLoadFile(IntPtr p, IntPtr pszFileName, uint dwMode);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetValue(IntPtr p, IntPtr key, IntPtr propvar);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetAppIDForShortcut(IntPtr p, IntPtr psi, out IntPtr appId);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetIconLocation(IntPtr p, IntPtr pszIconPath, int cch, out int piIcon);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnSetIconLocation(IntPtr p, [MarshalAs(UnmanagedType.LPWStr)] string iconPath, int iIcon);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetFlags(IntPtr p, out uint flags);
@@ -222,14 +414,13 @@ public class TaskbarPin {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetLinkText(IntPtr p, IntPtr buffer, int cch);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetLinkPath(IntPtr p, IntPtr buffer, int cch, IntPtr findData, uint flags);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetLinkNumber(IntPtr p, out int value);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetChildName(IntPtr p, Variant child, [MarshalAs(UnmanagedType.BStr)] out string name);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetChildState(IntPtr p, Variant child, out Variant state);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnSetLinkNumber(IntPtr p, int value);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetShortcutForPath(IntPtr p, [MarshalAs(UnmanagedType.LPWStr)] string path, out IntPtr psi, out IntPtr appId);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetShortcutForAppId(IntPtr p, [MarshalAs(UnmanagedType.LPWStr)] string appId, out IntPtr psi);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnEnumObjects(IntPtr p, IntPtr hwnd, uint flags, out IntPtr children);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnEnumNext(IntPtr p, uint count, out IntPtr child, out uint fetched);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetNameOfChild(IntPtr p, IntPtr child, uint flags, IntPtr strret);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetPropertyOfChild(IntPtr p, IntPtr child, ref PropertyKey key, IntPtr variant);
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetDisplayName(IntPtr p, uint form, out IntPtr name);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetIDList(IntPtr p, out IntPtr pidl);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnEnumPins(IntPtr p, out IntPtr pins);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int FnGetPropertyText(IntPtr p, ref PropertyKey key, out IntPtr text);
@@ -238,14 +429,15 @@ public class TaskbarPin {
         public PropertyKey(Guid formatId, uint propertyId) { FormatId = formatId; PropertyId = propertyId; }
     }
     [StructLayout(LayoutKind.Sequential, Pack = 4)] struct TokenPrivilegePair { public int Count; public long FirstLuid; public int FirstAttributes; public long SecondLuid; public int SecondAttributes; }
+    [StructLayout(LayoutKind.Sequential)] struct UnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)] struct ObjectAttributes { public int Length; public IntPtr RootDirectory, ObjectName; public uint Attributes; public IntPtr SecurityDescriptor, SecurityQualityOfService; }
+    [StructLayout(LayoutKind.Sequential)] struct Variant { public ushort Type, Reserved1, Reserved2, Reserved3; public IntPtr Value, Record; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct ShellFileInfo { public IntPtr Icon; public int IconIndex; public uint Attributes; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DisplayName; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct StartupInfo { public int Size; public string Reserved, Desktop, Title; public int X, Y, Width, Height, WidthChars, HeightChars, FillAttribute, Flags; public short ShowWindow, ReservedSize; public IntPtr ReservedData, StandardInput, StandardOutput, StandardError; }
     [StructLayout(LayoutKind.Sequential)] struct ProcessInformation { public IntPtr Process, Thread; public int ProcessId, ThreadId; }
-    static readonly Guid CLSID_AppResolver      = new Guid("660B90C8-73A9-4B58-8CAE-355B7F55341B");
-    static readonly Guid[] IID_AppResolvers     = { new Guid("DE25675A-72DE-44B4-9373-05170450C140"), new Guid("46A6EEFF-908E-4DC6-92A6-64BE9177B41C") };
     static readonly Guid CLSID_TaskbandPin      = new Guid("90AA3A4E-1CBA-4233-B8BB-535773D48449");
     static readonly Guid IID_IPinnedList3       = new Guid("0DD79AE2-D156-45D4-9EEB-3B549769E940");
-    static readonly Guid IID_IShellItem         = new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+    static readonly Guid IID_IAccessible        = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
     static readonly Guid IID_IShellItem2        = new Guid("7E9FB0D3-919F-4307-AB2E-9B1860310C93");
     static readonly Guid CLSID_ShellLink        = new Guid("00021401-0000-0000-C000-000000000046");
     static readonly Guid IID_IShellLinkW        = new Guid("000214F9-0000-0000-C000-000000000046");
@@ -261,42 +453,9 @@ public class TaskbarPin {
     static readonly Guid IID_IShellFolder2      = new Guid("93F2F68C-1D1B-11D3-A30E-00C04F79ABD1");
     static readonly PropertyKey PKEY_Link_TargetParsingPath = new PropertyKey(new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), 2);
     static readonly IntPtr HKEY_USERS = new IntPtr(unchecked((int)0x80000003));
-    delegate T StaFunc<T>();
-    static T RunOnSTA<T>(StaFunc<T> fn) {
-        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) return fn();
-        T result = default(T);
-        Exception error = null;
-        Thread staThread = new Thread(delegate() {
-            try { result = fn(); }
-            catch (Exception ex) { error = ex; }
-        });
-        staThread.SetApartmentState(ApartmentState.STA);
-        staThread.Start();
-        staThread.Join();
-        if (error != null) throw new InvalidOperationException(error.Message, error);
-        return result;
-    }
-    static T Vtbl<T>(IntPtr vtbl, int slot) where T : class {
-        return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(vtbl, slot * IntPtr.Size), typeof(T));
-    }
-    static T Slot<T>(IntPtr comObject, int slot) where T : class { return Vtbl<T>(Marshal.ReadIntPtr(comObject), slot); }
-    static void Release(IntPtr ppv) { Vtbl<FnRelease>(Marshal.ReadIntPtr(ppv), 2)(ppv); }
-    static void Release(IntPtr ppv, IntPtr vtbl) { Vtbl<FnRelease>(vtbl, 2)(ppv); }
-    static string TakeString(IntPtr text) {
-        try { return Marshal.PtrToStringUni(text) ?? ""; } finally { Marshal.FreeCoTaskMem(text); }
-    }
-    static IntPtr CreateItem(string parsingName) {
-        Guid iid = IID_IShellItem; IntPtr item;
-        return SHCreateItemFromParsingName(parsingName, IntPtr.Zero, ref iid, out item) == 0 ? item : IntPtr.Zero;
-    }
     static IntPtr CreateShellLink() {
         Guid cls = CLSID_ShellLink, iid = IID_IShellLinkW; IntPtr link;
         return CoCreateInstance(ref cls, IntPtr.Zero, 1, ref iid, out link) == 0 ? link : IntPtr.Zero;
-    }
-    static IntPtr ParseDisplayName(string name) {
-        IntPtr pidl; uint sfgao;
-        if (SHParseDisplayName(name, IntPtr.Zero, out pidl, 0, out sfgao) == 0) return pidl;
-        return IntPtr.Zero;
     }
     static IntPtr AllocPropertyKey() {
         byte[] propertyKeyBytes = new byte[20];
@@ -501,28 +660,6 @@ public class TaskbarPin {
             return SHGetPathFromIDListW(pidl, path) ? path.ToString() : "";
         } finally { ILFree(pidl); }
     }
-    static IntPtr CreateResolver(bool currentOnly) {
-        foreach (Guid candidate in IID_AppResolvers) {
-            Guid cls = CLSID_AppResolver, iid = candidate; IntPtr resolver;
-            if (CoCreateInstance(ref cls, IntPtr.Zero, 0x17, ref iid, out resolver) == 0) return resolver;
-            if (currentOnly) break;
-        }
-        return IntPtr.Zero;
-    }
-    public static string GetShortcutAppId(string lnkPath) {
-        return RunOnSTA<string>(delegate() {
-            IntPtr item = CreateItem(lnkPath), resolver = IntPtr.Zero, appId;
-            if (item == IntPtr.Zero) return "";
-            try {
-                resolver = CreateResolver(false);
-                if (resolver == IntPtr.Zero || Slot<FnGetAppIDForShortcut>(resolver, 3)(resolver, item, out appId) != 0 || appId == IntPtr.Zero) return "";
-                return TakeString(appId);
-            } finally {
-                if (resolver != IntPtr.Zero) Release(resolver);
-                Release(item);
-            }
-        });
-    }
     public static string GetTargetAppId(string lnkPath) {
         return RunOnSTA<string>(delegate() {
             IntPtr link = CreateShellLink(), pidl = IntPtr.Zero, item = IntPtr.Zero, appId; Guid iid = IID_IShellItem2;
@@ -538,22 +675,6 @@ public class TaskbarPin {
             }
         });
     }
-    public static string GetProgramShortcut(string programPath) { return FindKnownShortcut(programPath, true); }
-    public static string GetApplicationShortcut(string appId) { return FindKnownShortcut(appId, false); }
-    static string FindKnownShortcut(string name, bool isProgramPath) {
-        return RunOnSTA<string>(delegate() {
-            IntPtr resolver = CreateResolver(true), item = IntPtr.Zero, appId = IntPtr.Zero;
-            if (resolver == IntPtr.Zero) return "";
-            try {
-                int hr = isProgramPath ? Slot<FnGetShortcutForPath>(resolver, 9)(resolver, name, out item, out appId) : Slot<FnGetShortcutForAppId>(resolver, 8)(resolver, name, out item);
-                return hr == 0 && item != IntPtr.Zero ? ItemDisplayName(item, 0x80058000) : "";
-            } finally {
-                if (appId != IntPtr.Zero) Marshal.FreeCoTaskMem(appId);
-                if (item != IntPtr.Zero) Release(item);
-                Release(resolver);
-            }
-        });
-    }
     public static string GetAliasAumid(string path) {
         using (Microsoft.Win32.SafeHandles.SafeFileHandle handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
             byte[] data = new byte[16384];
@@ -563,14 +684,6 @@ public class TaskbarPin {
             string[] fields = System.Text.Encoding.Unicode.GetString(data, 12, (int)size - 12).Split('\0');
             return fields.Length > 1 ? fields[1] : "";
         }
-    }
-    public static string GetAppIdFile(string appId) {
-        if (appId.Length > 3 && appId[1] == ':' && appId[2] == '\\') return appId;
-        if (appId.Length < 40 || appId[0] != '{' || appId[37] != '}' || appId[38] != '\\') return "";
-        Guid folder; IntPtr folderPath;
-        try { folder = new Guid(appId.Substring(0, 38)); } catch (FormatException) { return ""; }
-        if (SHGetKnownFolderPath(ref folder, 0, IntPtr.Zero, out folderPath) != 0) return "";
-        return System.IO.Path.Combine(TakeString(folderPath), appId.Substring(39));
     }
     public static string GetIconLocation(string path) {
         if (path.EndsWith(".url", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".website", StringComparison.OrdinalIgnoreCase)) {
@@ -668,13 +781,6 @@ public class TaskbarPin {
             } finally { Release(psl, vtLink); }
         });
     }
-    public static void NotifyShortcutChanged(string lnkPath) {
-        IntPtr pathPtr = Marshal.StringToHGlobalUni(lnkPath);
-        try {
-            SHChangeNotify(0x00000001, 0x1005, pathPtr, pathPtr);
-            SHChangeNotify(0x00002000, 0x1005, pathPtr, IntPtr.Zero);
-        } finally { Marshal.FreeHGlobal(pathPtr); }
-    }
     static byte[] BuildBlobEntry(IntPtr pidl, string beef001dContent) {
         IntPtr lastPtr = ILFindLastID(pidl);
         if (lastPtr == IntPtr.Zero) return null;
@@ -732,10 +838,35 @@ public class TaskbarPin {
             }
         });
     }
-    public static void SendPinNotify() {
-        IntPtr reBarWindow = FindWindowEx(FindWindow("Shell_TrayWnd", null), IntPtr.Zero, "ReBarWindow32", null);
-        IntPtr pinnedItemsBand = FindWindowEx(reBarWindow, IntPtr.Zero, "MSTaskSwWClass", null);
-        if (pinnedItemsBand != IntPtr.Zero) PostMessage(pinnedItemsBand, 0x446, IntPtr.Zero, IntPtr.Zero);
+    public static bool WaitForTaskbarReading() {
+        IntPtr pinnedItemsBand = FindPinnedItemsBand(), answer;
+        return pinnedItemsBand != IntPtr.Zero && SendMessageTimeout(pinnedItemsBand, 0x446, IntPtr.Zero, IntPtr.Zero, 0x000A, 5000, out answer) != IntPtr.Zero;
+    }
+    static readonly List<string> _newButtonNames = new List<string>();
+    public static void RememberNewButtons(string[] lnkPaths) {
+        foreach (string lnkPath in lnkPaths) { string name = GetShellDisplayName(lnkPath); if (!_newButtonNames.Contains(name)) _newButtonNames.Add(name); }
+    }
+    public static void WaitForNewButtons() {
+        if (_newButtonNames.Count > 0 && WaitForTaskbarReading()) RunOnSTA<bool>(delegate() {
+            Guid iid = IID_IAccessible; IntPtr buttons;
+            if (AccessibleObjectFromWindow(FindWindowEx(FindPinnedItemsBand(), IntPtr.Zero, "MSTaskListWClass", null), 0xFFFFFFFC, ref iid, out buttons) != 0) return false;
+            System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+            try { while (IsNewButtonUnavailable(buttons) && elapsed.ElapsedMilliseconds < 1000 && DwmFlush() == 0) { } } finally { Release(buttons); }
+            return true;
+        });
+        _newButtonNames.Clear();
+    }
+    static bool IsNewButtonUnavailable(IntPtr buttons) {
+        int count; Variant child = new Variant(), state; string name;
+        List<string> names = new List<string>(_newButtonNames);
+        if (Slot<FnGetLinkNumber>(buttons, 8)(buttons, out count) != 0) return false;
+        child.Type = 3;
+        for (int i = count; i > 0 && names.Count > 0; i--) {
+            child.Value = new IntPtr(i);
+            if (Slot<FnGetChildName>(buttons, 10)(buttons, child, out name) != 0 || !names.Remove(name)) continue;
+            if (Slot<FnGetChildState>(buttons, 14)(buttons, child, out state) == 0 && ((int)state.Value.ToInt64() & 1) != 0) return true;
+        }
+        return false;
     }
     static IntPtr _mutexHandle = IntPtr.Zero;
     public static bool AcquirePinMutex(int timeoutMs) {
@@ -765,9 +896,32 @@ public class TaskbarPin {
             int error = Marshal.GetLastWin32Error();
             try {
                 if (error != 0) return error;
-                return file != null ? RegLoadKeyW(HKEY_USERS, name, file) : RegUnLoadKeyW(HKEY_USERS, name);
+                return file != null ? RegLoadKeyW(HKEY_USERS, name, file) : UnloadHive(name);
             } finally { RestoreTokenPrivileges(token, false, ref previous, 0, IntPtr.Zero, IntPtr.Zero); }
         } finally { CloseHandle(token); }
+    }
+    static int UnloadHive(string name) {
+        UnicodeString path = new UnicodeString(); ObjectAttributes key = new ObjectAttributes();
+        path.Buffer = Marshal.StringToHGlobalUni("\\Registry\\User\\" + name);
+        path.Length = path.MaximumLength = (ushort)(("\\Registry\\User\\".Length + name.Length) * 2);
+        key.Length = Marshal.SizeOf(typeof(ObjectAttributes)); key.Attributes = 0x40;
+        key.ObjectName = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+        try {
+            Marshal.StructureToPtr(path, key.ObjectName, false);
+            using (ManualResetEvent unloaded = new ManualResetEvent(false)) return RtlNtStatusToDosError(NtUnloadKeyEx(ref key, unloaded.SafeWaitHandle));
+        } finally { Marshal.FreeHGlobal(key.ObjectName); Marshal.FreeHGlobal(path.Buffer); }
+    }
+    public static void WaitForHives(int timeoutMs) {
+        using (AutoResetEvent changed = new AutoResetEvent(false)) {
+            RegNotifyChangeKeyValue(HKEY_USERS, false, 1, changed.SafeWaitHandle, true);
+            changed.WaitOne(timeoutMs, false);
+        }
+    }
+    static readonly List<IntPtr> _sessionProcesses = new List<IntPtr>();
+    public static void WaitForSessions() {
+        System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+        foreach (IntPtr process in _sessionProcesses) { WaitForSingleObject(process, (uint)Math.Max(0, 15000 - elapsed.ElapsedMilliseconds)); CloseHandle(process); }
+        _sessionProcesses.Clear();
     }
     public static int StartInSession(int sessionId, string commandLine) {
         IntPtr token, environment = IntPtr.Zero;
@@ -778,7 +932,7 @@ public class TaskbarPin {
             startup.Size = Marshal.SizeOf(typeof(StartupInfo));
             startup.Desktop = "winsta0\\default";
             if (!CreateProcessAsUserW(token, null, new System.Text.StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, 0x08000400, environment, null, ref startup, out process)) return Marshal.GetLastWin32Error();
-            CloseHandle(process.Thread); CloseHandle(process.Process);
+            CloseHandle(process.Thread); _sessionProcesses.Add(process.Process);
             return 0;
         } finally {
             if (environment != IntPtr.Zero) DestroyEnvironmentBlock(environment);
@@ -982,10 +1136,6 @@ public class TaskbarPin {
             if (flagsToAdd != 0 && Slot<FnSetFlags>(dataList, 7)(dataList, flags | flagsToAdd) == 0) flags |= flagsToAdd;
             return flags;
         } finally { Release(dataList); }
-    }
-    static string ItemDisplayName(IntPtr item, uint form) {
-        IntPtr name;
-        return Slot<FnGetDisplayName>(item, 5)(item, form, out name) != 0 || name == IntPtr.Zero ? "" : TakeString(name);
     }
     public static string GetShellDisplayName(string path) {
         return RunOnSTA<string>(delegate() {
@@ -1243,6 +1393,7 @@ public class TaskbarPin {
             try { target = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(entry.LnkPath), relativePath)); } catch { }
         }
         entry.TargetPath = target; entry.Aumid = aumid; entry.IconPath = iconPath;
+        if (entry.IsApplicationLink && aumid.Length > 0) { byte[] item = new byte[idListSize]; Array.Copy(d, 0x4E, item, 0, idListSize); ApplicationItems[aumid] = item; }
         entry.IsDamaged = target.Length == 0 && idListSize < 4;
     }
     static string PathFromIdList(byte[] data, int start, int size) {
@@ -1421,7 +1572,7 @@ public class TaskbandPinList {
         return ms.ToArray();
     }
 }
-'@
+'@)
     }
     function Open-EffectiveTaskbandKey {
         param([bool]$Writable = $false)
@@ -2187,26 +2338,36 @@ public class TaskbandPinList {
         return $PinSource
     }
     #region PIN STATE HELPERS
+    $script:PinListChangesRead = $null
+    function Enter-PinList {
+        param($RegistryKeyHandle)
+        for ($AttemptNumber = 1; $AttemptNumber -le 100; $AttemptNumber++) {
+            $script:PinListChangesRead = [int]$RegistryKeyHandle.GetValue('FavoritesChanges', 0, $DoNotExpandRegistryOption)
+            $null = [TaskbarPin]::WaitForTaskbarReading()
+            if (-not [TaskbarPin]::AcquirePinMutex(15000)) { throw 'The taskbar pin list is busy (TaskbarPinListMutex held for 15 s) : nothing was written.' }
+            if ([int]$RegistryKeyHandle.GetValue('FavoritesChanges', 0, $DoNotExpandRegistryOption) -eq $script:PinListChangesRead) { return }
+            [TaskbarPin]::ReleasePinMutex()
+        }
+        throw $PinListKeepsChanging
+    }
+    $PinListKeepsChanging           = 'The pin list keeps changing while it is being prepared : nothing was written, run the script again.'
     $script:PinListChangedMeanwhile = $false
     function Invoke-PinListAction {
-        param([scriptblock]$ActionToPerform, $RegistryKeyHandle, [string]$OwnerTaskBarDirectory)
+        param([scriptblock]$ActionToPerform, $RegistryKeyHandle, [string]$OwnerTaskBarDirectory, [bool]$TakeMutex)
+        $script:PinListChangesRead = $null
         for ($AttemptNumber = 1; ; $AttemptNumber++) {
             $script:PinListChangedMeanwhile = $false
+            if ($TakeMutex) { Enter-PinList $RegistryKeyHandle }
             try { return (& $ActionToPerform $RegistryKeyHandle $OwnerTaskBarDirectory) }
             catch { if (-not $script:PinListChangedMeanwhile -or $AttemptNumber -ge 5) { throw } }
-            [System.Threading.Thread]::Sleep(200)
+            finally { if ($TakeMutex) { [TaskbarPin]::ReleasePinMutex() } }
         }
     }
     function Invoke-WithTaskbandKey {
         param([scriptblock]$ActionToPerform)
-        if (-not [TaskbarPin]::AcquirePinMutex(15000)) { throw 'The taskbar pin list is busy (TaskbarPinListMutex held for 15 s) : nothing was written.' }
-        try {
-            $TaskBandRegistryKey = Open-EffectiveTaskbandKey $true
-            if (-not $TaskBandRegistryKey) { throw 'The Taskband registry key cannot be opened for writing.' }
-            try { return (Invoke-PinListAction $ActionToPerform $TaskBandRegistryKey $TaskBarPinnedDirectory) } finally { $TaskBandRegistryKey.Close() }
-        } finally {
-            [TaskbarPin]::ReleasePinMutex()
-        }
+        $TaskBandRegistryKey = Open-EffectiveTaskbandKey $true
+        if (-not $TaskBandRegistryKey) { throw 'The Taskband registry key cannot be opened for writing.' }
+        try { return (Invoke-PinListAction $ActionToPerform $TaskBandRegistryKey $TaskBarPinnedDirectory $true) } finally { $TaskBandRegistryKey.Close() }
     }
     function Remove-ShortcutFile {
         param([string]$ShortcutPath)
@@ -2251,12 +2412,14 @@ public class TaskbandPinList {
         $FavoritesBlob = $PinListState.PinList.Favorites
         $ResolveBlob   = $PinListState.PinList.Resolve
         if ([TaskbarPin]::BytesEqual($FavoritesBlob, $PinListState.FavoritesBlob) -and [TaskbarPin]::BytesEqual($ResolveBlob, $PinListState.ResolveBlob)) { return $false }
-        if (-not [TaskbarPin]::BytesEqual($RegistryKeyHandle.GetValue('Favorites', $null, $DoNotExpandRegistryOption), $PinListState.FavoritesBlob) -or
+        $FavoritesChangesCounter = [int]$RegistryKeyHandle.GetValue('FavoritesChanges', 0, $DoNotExpandRegistryOption)
+        $TaskbarMayBeReading     = $null -ne $script:PinListChangesRead -and $FavoritesChangesCounter -ne $script:PinListChangesRead -and $FavoritesBlob.Length -gt @($PinListState.FavoritesBlob).Length
+        if ($TaskbarMayBeReading -or
+            -not [TaskbarPin]::BytesEqual($RegistryKeyHandle.GetValue('Favorites', $null, $DoNotExpandRegistryOption), $PinListState.FavoritesBlob) -or
             -not [TaskbarPin]::BytesEqual($RegistryKeyHandle.GetValue('FavoritesResolve', $null, $DoNotExpandRegistryOption), $PinListState.ResolveBlob)) {
             $script:PinListChangedMeanwhile = $true
-            throw 'The pin list keeps changing while it is being prepared : nothing was written, run the script again.'
+            throw $PinListKeepsChanging
         }
-        $FavoritesChangesCounter     = [int]$RegistryKeyHandle.GetValue('FavoritesChanges', 0, $DoNotExpandRegistryOption)
         $NextFavoritesChangesCounter = [BitConverter]::ToInt32([BitConverter]::GetBytes([long]$FavoritesChangesCounter + 1), 0)
         $ValuesToWrite = @(
             @{ Name = 'FavoritesResolve'; Data = $ResolveBlob;                 Kind = $BinaryRegistryValueKind },
@@ -2547,7 +2710,7 @@ public class TaskbandPinList {
                 $HiveLoadError          = [TaskbarPin]::LoadUserHive($LoadedHiveRegistryPath, $NtUserDatFilePath)
                 if ($HiveLoadError -eq 0) { $HiveRootKey = [Microsoft.Win32.Registry]::Users.OpenSubKey($LoadedHiveRegistryPath) }
                 if ($HiveRootKey) { }
-                elseif (0, 5, 32 -contains $HiveLoadError -and $AttemptNumber -lt 40) { [System.Threading.Thread]::Sleep(250) }
+                elseif (0, 5, 32 -contains $HiveLoadError -and $AttemptNumber -lt 40) { [TaskbarPin]::WaitForHives(250) }
                 else { throw "NTUSER.DAT could not be loaded : $((New-Object ComponentModel.Win32Exception($HiveLoadError)).Message) (error $HiveLoadError)" }
             }
             $TaskBandKeyHandle = [Microsoft.Win32.Registry]::Users.OpenSubKey("$LoadedHiveRegistryPath\$TaskBandRegistrySubKey", $true)
@@ -2556,18 +2719,14 @@ public class TaskbandPinList {
                 try {
                     $ProfileTaskBarDirectory = Get-ProfileTaskBarDirectory $LoadedHiveRegistryPath $UserProfile
                     Assert-ProfileWithoutLinks $UserProfile.ProfilePath $ProfileTaskBarDirectory
-                    Invoke-PinListAction $ActionToPerform $TaskBandKeyHandle $ProfileTaskBarDirectory
+                    Invoke-PinListAction $ActionToPerform $TaskBandKeyHandle $ProfileTaskBarDirectory $false
                 } finally { $TaskBandKeyHandle.Close(); $TaskBandKeyHandle = $null }
             }
         } finally {
             if ($HiveRootKey) {
                 $HiveRootKey.Close()
-                for ($AttemptNumber = 1; $AttemptNumber -le 10; $AttemptNumber++) {
-                    [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-                    $HiveUnloadError = [TaskbarPin]::UnloadUserHive($LoadedHiveRegistryPath)
-                    if (-not (Test-RegistrySubKeyExists ([Microsoft.Win32.Registry]::Users) $LoadedHiveRegistryPath)) { $HiveUnloadError = 0; break }
-                    [System.Threading.Thread]::Sleep(200)
-                }
+                [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+                $null = [TaskbarPin]::UnloadUserHive($LoadedHiveRegistryPath)
             }
             [TaskbarPin]::ReleasePinMutex()
         }
@@ -2600,24 +2759,24 @@ public class TaskbandPinList {
         Assert-ProfileWithoutLinks $UserProfile.ProfilePath $ProfileQuickLaunchDirectory
         return $ProfileQuickLaunchDirectory
     }
+    function ConvertTo-QuotedList {
+        param([string[]]$Texts)
+        return @($Texts | Where-Object { $_ } | Select-Object -First 40 | ForEach-Object { "'$($_ -replace "['\u2018-\u201B]", '$0$0')'" }) -join ', '
+    }
     function Update-OtherSessionTaskbar {
-        param([string]$ProfileSID, [string[]]$ShortcutsToReload)
+        param([string]$ProfileSID, [string[]]$ShortcutsToReload, $UnpinResults)
         $VolatileEnvironmentKey = [Microsoft.Win32.Registry]::Users.OpenSubKey("$ProfileSID\Volatile Environment")
         if (-not $VolatileEnvironmentKey) { return }
         $UserSessionIds = @($VolatileEnvironmentKey.GetSubKeyNames() | Where-Object { $_ -match '^\d+$' -and [int]$_ -ne $CurrentProcessSessionId })
         $VolatileEnvironmentKey.Close()
         if ($UserSessionIds.Count -eq 0) { return }
         if ($CurrentUserSecurityIdentifier -ne $SystemAccountSID) { return }
-        $NotifierScript = @'
-$Native = Add-Type -PassThru -Name PinNotifier -Namespace PinTaskbar -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, IntPtr title); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam); [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern void SHChangeNotify(int change, uint flags, string item, IntPtr otherItem); [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern void SHChangeNotify(int change, uint flags, string item, string otherItem);'
-$None = [IntPtr]::Zero
-$PinnedItemsBand = $None
-foreach ($ClassName in 'Shell_TrayWnd', 'ReBarWindow32', 'MSTaskSwWClass') { $PinnedItemsBand = $Native::FindWindowEx($PinnedItemsBand, $None, $ClassName, $None); if ($PinnedItemsBand -eq $None) { exit } }
-$null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
-'@
-        $QuotedShortcutPaths = @($ShortcutsToReload | Where-Object { $_ } | Select-Object -First 40 | ForEach-Object { "'$($_ -replace "['\u2018-\u201B]", '$0$0')'" })
-        if ($QuotedShortcutPaths.Count -gt 0) { $NotifierScript += "`r`nforeach (`$ShortcutPath in $($QuotedShortcutPaths -join ', ')) { `$Native::SHChangeNotify(1, 0x1005, `$ShortcutPath, `$ShortcutPath); `$Native::SHChangeNotify(0x2000, 0x1005, `$ShortcutPath, `$None) }" }
-        $NotifierCommand = "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $([Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($NotifierScript)))"
+        $RemovedPins    = @($UnpinResults | Where-Object { $_.ShortcutPath -and $_.ApplicationId })
+        $NotifierScript = "Add-Type -TypeDefinition '$($TaskbarNotifierSource -replace '(?m)^\s*(//.*\n)?' -replace "'", "''")'`r`n"
+        if ($RemovedPins.Count -gt 0) { $NotifierScript += "[TaskbarNotifier]::NotifyShortcutsRemoved(@($(ConvertTo-QuotedList @($RemovedPins | ForEach-Object { $_.ShortcutPath }))), @($(ConvertTo-QuotedList @($RemovedPins | ForEach-Object { $_.ApplicationId }))), `$null)`r`n" }
+        $NotifierScript += "[TaskbarNotifier]::SendPinNotify()`r`n"
+        if ($ShortcutsToReload) { $NotifierScript += "foreach (`$Path in @($(ConvertTo-QuotedList $ShortcutsToReload))) { [TaskbarNotifier]::NotifyShortcutChanged(`$Path) }" }
+        $NotifierCommand = "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -Command `"$($NotifierScript -replace '(\\*)"', '$1$1\"')`""
         foreach ($UserSessionId in $UserSessionIds) {
             $null = [TaskbarPin]::StartInSession([int]$UserSessionId, $NotifierCommand)
         }
@@ -2797,7 +2956,8 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
         if ($PinListState) { $null = Save-TaskbandPinList $RegistryKeyHandle $PinListState }
         $UnpinResults = @()
         foreach ($SelectedItem in $SelectedItems) {
-            $UnpinResult = @{ Label = ''; FileIsLeft = $false }
+            $UnpinResult = @{ Label = ''; FileIsLeft = $false; ShortcutPath = $SelectedItem.ShortcutPath; ApplicationId = '' }
+            if ($SelectedItem.EntryIndex -ge 0) { $UnpinResult.ApplicationId = [string]$SelectedItem.ApplicationIds[0] }
             if ($SelectedItem.ShortcutPath) { $UnpinResult.Label = [IO.Path]::GetFileName($SelectedItem.ShortcutPath) } else { $UnpinResult.Label = @($SelectedItem.Names + $SelectedItem.ApplicationIds)[0] }
             if ($SelectedItem.ShortcutPath -and $PinnedShortcutDirectory, $OtherShortcutDirectory -contains [IO.Path]::GetDirectoryName($SelectedItem.ShortcutPath)) {
                 try { Remove-ShortcutFile $SelectedItem.ShortcutPath } catch { $UnpinResult.FileIsLeft = $true }
@@ -2835,9 +2995,24 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
         $UnpinResults = @()
         if ($PrimaryUserHasPins) {
             $SomethingAnswers = @(Select-PinnedItems $CurrentPinnedItems $UnpinRules).Count -gt 0
-            if ($SomethingAnswers -and $PrimaryListIsUsed) { $UnpinResults = @(Invoke-WithTaskbandKey { param($TaskBandRegistryKey) Remove-PinnedItems $TaskBandRegistryKey $UnpinRules (-not $IsRunningCrossUser) $PrimaryShortcutDirectory }) }
-            elseif ($SomethingAnswers) { $UnpinResults = @(Remove-PinnedItems $null $UnpinRules $true $PrimaryShortcutDirectory) }
-            if ($UnpinResults.Count -gt 0) { [TaskbarPin]::SendPinNotify() }
+            if ($SomethingAnswers -and $PrimaryListIsUsed) {
+                try { [TaskbarPin]::WaitForNewButtons() } catch { }
+                $UnpinResults = @(Invoke-WithTaskbandKey { param($TaskBandRegistryKey) Remove-PinnedItems $TaskBandRegistryKey $UnpinRules (-not $IsRunningCrossUser) $PrimaryShortcutDirectory })
+            } elseif ($SomethingAnswers) { $UnpinResults = @(Remove-PinnedItems $null $UnpinRules $true $PrimaryShortcutDirectory) }
+            if ($UnpinResults.Count -gt 0) {
+                $RemovedPins = @($UnpinResults | Where-Object { $_.ShortcutPath -and $_.ApplicationId })
+                if ($RemovedPins.Count -gt 0) {
+                    try {
+                        $OtherShortcuts = $null
+                        if ($IsRunningCrossUser) {
+                            $OpenApplicationIds = @([TaskbarPin]::GetWindowAppIds())
+                            $OtherShortcuts     = [string[]]@($RemovedPins | ForEach-Object { if ($OpenApplicationIds -contains $_.ApplicationId -and -not (Test-PackagedApplicationId $_.ApplicationId)) { [string](Find-ApplicationShortcut $_.ApplicationId) } else { '' } })
+                        }
+                        [TaskbarPin]::NotifyShortcutsRemoved(@($RemovedPins | ForEach-Object { $_.ShortcutPath }), @($RemovedPins | ForEach-Object { $_.ApplicationId }), $OtherShortcuts)
+                    } catch { }
+                }
+                [TaskbarPin]::SendPinNotify()
+            }
         }
         if ($AllUsers) {
             foreach ($UserProfile in @(Get-UserProfiles)) {
@@ -2852,8 +3027,9 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
                     }) }
                 } catch { Write-ProfileSkipped $UserProfile $_.Exception.Message }
                 $UnpinResults += $ProfileUnpinResults
-                if ($ProfileUnpinResults.Count -gt 0) { Update-OtherSessionTaskbar $UserProfile.SID @() }
+                if ($ProfileUnpinResults.Count -gt 0) { Update-OtherSessionTaskbar $UserProfile.SID @() $ProfileUnpinResults }
             }
+            [TaskbarPin]::WaitForSessions()
         }
         if ($UnpinResults.Count -eq 0) {
             Write-Console "  [!] No pinned items match" -Color Yellow
@@ -2928,7 +3104,11 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
                 $PinListError = $_.Exception.Message
                 $PinFailures += @($PinSources | ForEach-Object { "$($_.ShortcutFileName) ($PinListError)" })
             }
-            if (@($PrimaryPinResults | Where-Object { $_.WasChanged }).Count -gt 0) { [TaskbarPin]::SendPinNotify() }
+            $ChangedPinResults = @($PrimaryPinResults | Where-Object { $_.WasChanged -and $_.ShortcutPath })
+            if ($ChangedPinResults.Count -gt 0) {
+                [TaskbarPin]::RememberNewButtons(@($ChangedPinResults | ForEach-Object { $_.ShortcutPath }))
+                [TaskbarPin]::SendPinNotify()
+            }
             foreach ($PinResult in $PrimaryPinResults) {
                 if (-not $PinResult.IsPinned) { $PinFailures += "$($PinResult.ShortcutFileName) ($($PinResult.FailureReason))"; continue }
                 if ($PinResult.ShortcutPath -and ($PinResult.NeedsReload -or $IsRunningCrossUser)) {
@@ -2970,6 +3150,7 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
                 for ($ResultIndex = 0; $ResultIndex -lt $ProfilePinResults.Count; $ResultIndex++) { if ($ProfilePinResults[$ResultIndex].IsPinned) { $ShortcutsPinnedInProfiles[$PinSources[$ResultIndex].ShortcutFileName] = $true } }
                 if (@($ProfilePinnedResults | Where-Object { $_.WasChanged }).Count -gt 0) { Update-OtherSessionTaskbar $UserProfile.SID @($ProfilePinnedResults | Where-Object { $_.NeedsReload } | ForEach-Object { $_.ShortcutPath }) }
             }
+            [TaskbarPin]::WaitForSessions()
             if (-not $PrimaryUserHasPinList) {
                 foreach ($PinSource in $PinSources) {
                     if (-not $ShortcutsPinnedInProfiles.ContainsKey($PinSource.ShortcutFileName)) { $PinFailures += "$($PinSource.ShortcutFileName) ($LastProfileError)"; continue }
@@ -3025,8 +3206,8 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
 # SIG # Begin signature block
 # MIIjQgYJKoZIhvcNAQcCoIIjMzCCIy8CAQExDzANBglghkgBZQMEAgEFADB5Bgor
 # BgEEAYI3AgEEoGswaTA0BgorBgEEAYI3AgEeMCYCAwEAAAQQH8w7YFlLCE63JNLG
-# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCDgaQyHAMQqk7SJ
-# E/z5Kele3v40q7PBJoiU6lhKBvCUu6CCDcowggbWMIIEvqADAgECAhBIhx2qURo9
+# KX7zUQIBAAIBAAIBAAIBAAIBADAxMA0GCWCGSAFlAwQCAQUABCBtgeI+sBLfS9em
+# K0EfA/XBGrzKtDO8iPHkubJ+yZSWjqCCDcowggbWMIIEvqADAgECAhBIhx2qURo9
 # DzW+lpkouSS/MA0GCSqGSIb3DQEBCwUAMHUxCzAJBgNVBAYTAkdSMTcwNQYDVQQK
 # DC5IZWxsZW5pYyBBY2FkZW1pYyBhbmQgUmVzZWFyY2ggSW5zdGl0dXRpb25zIENB
 # MS0wKwYDVQQDDCRIQVJJQ0EgQ29kZSBTaWduaW5nIFJTQSBSb290IENBIDIwMjEw
@@ -3104,25 +3285,25 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
 # bmljIEFjYWRlbWljIGFuZCBSZXNlYXJjaCBJbnN0aXR1dGlvbnMgQ0ExIDAeBgNV
 # BAMMF0hBUklDQSBDb2RlIFNpZ25pbmcgUlNBAhAcOi6pU1sj12H693FwF6LvMA0G
 # CWCGSAFlAwQCAQUAoIHEMBkGCSqGSIb3DQEJAzEMBgorBgEEAYI3AgEEMBwGCisG
-# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCChzKhXcLwP
-# v36dhgMBxKxQaoJtmQ7d1CR8Sw5tLp6m5DBYBgorBgEEAYI3AgEMMUowSKAYgBYA
+# AQQBgjcCAQsxDjAMBgorBgEEAYI3AgEVMC8GCSqGSIb3DQEJBDEiBCBWKzRKQIb9
+# 1CsSEhmyk0kXH1jowd2A1bNLIw+FQOy8UDBYBgorBgEEAYI3AgEMMUowSKAYgBYA
 # UABpAG4ALQBUAGEAcwBrAGIAYQByoSyAKmh0dHBzOi8vZ2l0aHViLmNvbS9GcmVl
-# bml0aWFsL1Bpbi1UYXNrYmFyIDANBgkqhkiG9w0BAQEFAASCAgAoMo9QRb54xKyY
-# InP0NdkLVDuN9++yT6onuzPdbGnGrPwe2EDqVKbpYTrYHjKbuQ7f8oaCNA/+9yDg
-# 1kCW4S94PQ0Ak/UzbuQVJTz6j4wqTHUhC3Hyh264ZPSHed/3IJghculg+Zi8IimY
-# a0fkJdeDafEKupJLZUcoizVn2gI4wQEzvssQ0GUOcbSCT4ga5XASy2gmeJhSQ5do
-# ABAxGXwWXmF/Gnkl3hIQtF5uyS22Iw6dvkhZxfr8P73bSPpTY+SkWXb37r/CA8Kx
-# ZL1ruQolw6AU45et0OGj6QjDDgxg1w/pnfSBS5vxkoT9iuVa4iaNirhwCaRXAgCr
-# zs8ramtymXcV1hTgBS1oytVa/I6gJNVGBNMAly7Dp6AhBjMzr7Yy9Kj9TBeb8QAY
-# ZyQv5ykoY0cSb7XxS77JFlEMYo3IGmlS4pj/kxLPtnJekMGce9wHWz8+fXBYGRol
-# XnsK0EtQ82jOczZdf9ept/yflfXTPI/E+q63teuTDfWs05z0XR2Oo+/AZAudwEX1
-# PGM0AFBK3u8rvIrXUeLya4pZTA9a+/PijYF+7Sa2bJ2W9ovLLS4clCXG+Krlceca
-# /v8355PXH92NuenSXrcL3H6JwKtiQikNRRHs89YAJxOuDbEQeZSHznm0miIZQ1rg
-# Dh3gqtpUZn5qZwvJ4poWKf28UuYWSqGCEVwwghFYBgorBgEEAYI3AwMBMYIRSDCC
+# bml0aWFsL1Bpbi1UYXNrYmFyIDANBgkqhkiG9w0BAQEFAASCAgAG6auPzCsfgs5N
+# uS2XsXPMuj1mFX0obaz7iV/00uysauFm5qUzSGsYUgeBYAkoh3RHhTa863AMiqCC
+# QWKbiYCFT+OiqqeDbcRzD+OCsL9XXBzqqCqWblxBZZh2fy/ExPHcNWO22ybr2oH0
+# N51/2JJeVniXi0fmiRx74WtSSnclBi/7wPu6CVzCdUFBynxWfEQndSCC3PJCkRbp
+# jxoarHAxPtpM2HM0F+b7wyf+RbSF4ya2N7FQG2UiEHNDu80QUfko/W+7eTlWcduH
+# 0488X8sA2XasMQY5uU1i1mMVeURwhXdUB90yEnYn4C8SQjuFww5tPmLD375uQ3NP
+# ZYuF6GGBJf0aSldwgm87qqtlJXsrRY+/NRaqLxXVfsIwMXeeVFj/xsCEamsgkIw6
+# LkYpIxlhDSD6sK3sO3tsmLEBzHFwnp3PSaR/CQtd6j2UjnylyAkbT18tiLvMWOGw
+# tiFZg+BRM846KJncR1bKhw0XPA8eGerhOgda7C/CRGdxy3X5HBJHEErKuQq0eHfd
+# 0JvGRGMGnUDI8ab5d/CgA2tDT3ZcNS4/SlKMvDefk5GD4LeTxP7FdRegmNteWrVx
+# 16LlR2IUNTHfFygogsXt4zsXHTmthpLS59i6mMMrNRR21h2Hli4ctk5D///EydA/
+# bthUycw+T1fXuuErWLqIK+u9EDjIsaGCEVwwghFYBgorBgEEAYI3AwMBMYIRSDCC
 # EUQGCSqGSIb3DQEHAqCCETUwghExAgEDMQ0wCwYJYIZIAWUDBAIBMHEGCyqGSIb3
-# DQEJEAEEoGIEYDBeAgEBBgZngQwBBAIwMTANBglghkgBZQMEAgEFAAQgMCObD4mW
-# nu56dGV1UqKgHFKsb8f27rvXKTxorKbzDOACCE7fdPgWTuWmGA8yMDI2MTIyNjIy
-# NTAwMVowAwIBAaCCDQUwggYZMIIEAaADAgECAhB/p30yeLzyharm8oZQ7KxyMA0G
+# DQEJEAEEoGIEYDBeAgEBBgZngQwBBAIwMTANBglghkgBZQMEAgEFAAQgUaNbG18i
+# 7woHLyKedRjuCwWZ9AdEucvkjFj0eQG0XVkCCGatotUPY2P+GA8yMDI3MDEwMTA3
+# MjAzOVowAwIBAaCCDQUwggYZMIIEAaADAgECAhB/p30yeLzyharm8oZQ7KxyMA0G
 # CSqGSIb3DQEBCwUAMHYxCzAJBgNVBAYTAkdSMTcwNQYDVQQKDC5IZWxsZW5pYyBB
 # Y2FkZW1pYyBhbmQgUmVzZWFyY2ggSW5zdGl0dXRpb25zIENBMS4wLAYDVQQDDCVI
 # QVJJQ0EgVGltZS1zdGFtcGluZyBDZXJ0aWZpY2F0ZXMgUlNBMB4XDTI2MTExMTEx
@@ -3196,20 +3377,20 @@ $null = $Native::PostMessage($PinnedItemsBand, 0x446, $None, $None)
 # IFJlc2VhcmNoIEluc3RpdHV0aW9ucyBDQTEuMCwGA1UEAwwlSEFSSUNBIFRpbWUt
 # c3RhbXBpbmcgQ2VydGlmaWNhdGVzIFJTQQIQf6d9Mni88oWq5vKGUOyscjALBglg
 # hkgBZQMEAgGgggFnMBoGCSqGSIb3DQEJAzENBgsqhkiG9w0BCRABBDAcBgkqhkiG
-# 9w0BCQUxDxcNMjYxMjI2MjI1MDAxWjArBgkqhkiG9w0BCTQxHjAcMAsGCWCGSAFl
-# AwQCAaENBgkqhkiG9w0BAQsFADAvBgkqhkiG9w0BCQQxIgQg11/FCWo3yl4g2mP/
-# isS5ZfvxTYWRDnGK3CYkd7aoSk0wgcwGCyqGSIb3DQEJEAIvMYG8MIG5MIG2MIGz
+# 9w0BCQUxDxcNMjcwMTAxMDcyMDM5WjArBgkqhkiG9w0BCTQxHjAcMAsGCWCGSAFl
+# AwQCAaENBgkqhkiG9w0BAQsFADAvBgkqhkiG9w0BCQQxIgQguD5o+lDdKGEAjlOu
+# akwqwdhX2ce/Bq96OMJA3qadWUAwgcwGCyqGSIb3DQEJEAIvMYG8MIG5MIG2MIGz
 # BCCRmlKc9k4eJeuLQObi9rTLstTIols/UiMtFpJoZ4nhkzCBjjB6pHgwdjELMAkG
 # A1UEBhMCR1IxNzA1BgNVBAoMLkhlbGxlbmljIEFjYWRlbWljIGFuZCBSZXNlYXJj
 # aCBJbnN0aXR1dGlvbnMgQ0ExLjAsBgNVBAMMJUhBUklDQSBUaW1lLXN0YW1waW5n
 # IENlcnRpZmljYXRlcyBSU0ECEH+nfTJ4vPKFqubyhlDsrHIwDQYJKoZIhvcNAQEL
-# BQAEggGAnnpkCFI8KKRlRoSeOzYFLdj2C+bMFKAFHH6lcCtK2XgkUGz4C5B6kLnf
-# kKj0amn6YhMu4Rms06YOBXLKCD8YL+36/KHjvMqqzBipU21uTsWz0T1QnS0qSJt+
-# zXSg3ExS2f9zh5ZaEWy2jC+kloD5bz/nDYmsPFlZFcTtzVf6j1ort/hY459Z9kA9
-# VDKXdpQb0sIfHTQLyuqwSUk5iLgWsL68srL3UoXY3gI4+2nXIehnJcvOZ/BT+qas
-# u9SSycMcnPWTSyybGj60D8hzBdyCvCEqeKJ3RWI6xY7Xcg80LKo4JeVOEj6GYVpA
-# ugQDg+UEc0ZiSpGnfNFaaraRpSP/tQqVGkqId58XwPHZ6pfVVPy9JpU4V4iSeZ1I
-# 2WJfhp0CQbStHa4VFUwFButaSu01ReHW8Q4zpmsdIseNveFt1gnplz41RrfBMZZi
-# mHWdBErPridQ0ryGwqe/g26Oq1FOGcR2OLfa1m+UnFdCxidbvALOss/25TR+dr49
-# AEPYkYOb
+# BQAEggGAq+O5xk0XSP2BH5xFmoNN7qYmEXSBE7cgoVcL1cUSIn6h6IttMF7lZgJ7
+# KeqHklAsMX+fECz9QMUSNr97HYMu9rXWmDcOGtv+JdYTouGiY2HP2er1r+CZ21y4
+# 4/0OTs/ncSVa4chvmdKOr+uvQEgG84Nqd7iysSl+CxeQVLy3Gfj3rGADU0RY3rmC
+# c86Rt9VqoedSmrKdQHCYyU3L5bdCFKVQr4FcHV8QZ/G8uAPwJVmssGTDfyTsdy28
+# xe9heG4B5GTAQBWYEOayNpcr9dDowtNln43y8QmNBo6d0eyEZuR/CEqFxwNZnYd0
+# xw+EW4/YY1kW08j/asdcdrJ5tlSrTAOmTIHUNvnvR6yVU9PyCgWcspjUl46SpO6j
+# CFIL5iT/Wq8MJyrAIV3c+7xkt/s0PGo3j380KMWu/5wXJUYQAiu77pLZRSRoV9ub
+# tDv4l+Vvus/04iGYtz4cTAQB7EPIbDVRVIBRxqx6IYeQ+8S2wwLicpffeYbNtVez
+# vOMK8gg6
 # SIG # End signature block
